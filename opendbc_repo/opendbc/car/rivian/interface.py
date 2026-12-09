@@ -27,11 +27,18 @@ class CarInterface(CarInterfaceBase):
     CarInterfaceBase.configure_torque_tune(candidate, ret.lateralTuning)
 
     ret.steerControlType = structs.CarParams.SteerControlType.torque
-    ret.radarUnavailable = True
+    # Radar tracks are native on panda bus 1, which the stock harness already connects (the same
+    # bus as the ADAS parser). Only the park-bus _Fwd messages (wheel buttons, blindspot) need
+    # the longitudinal upgrade module, so radar is always available.
+    ret.radarUnavailable = False
 
-    # TODO: pending finding/handling missing set speed
     ret.alphaLongitudinalAvailable = False
-    # openpilot longitudinal is turned on in _get_params_sp, and only when the longitudinal harness (0x131a) is present
+    # Stock-harness longitudinal: openpilot always owns longitudinal control on Rivian. There is no
+    # longitudinal upgrade-module (harness) check and no alpha-longitudinal opt-in: the panda sends
+    # ACM_longitudinalRequest itself, and the set speed comes from the stalk/model, not from the
+    # upgrade module's wheel buttons.
+    ret.openpilotLongitudinalControl = True
+    ret.safetyConfigs[0].safetyParam |= RivianSafetyFlags.LONG_CONTROL.value
 
     # Measured command->aEgo lag = 0.26-0.38 s (xcorr across routes c17ea97d 0000000b/00000002, corr 0.98;
     # tools plant_tracking.py). 0.2 was UNDER the plant delay, so the planner under-anticipated the VDM ->
@@ -66,13 +73,10 @@ class CarInterface(CarInterfaceBase):
                                                                                      stock_cp.centerToFront,
                                                                                      stock_cp.tireStiffnessFactor)
 
+    # The upgrade module (0x131a on bus 1) now only marks that the alt bus is present, which the
+    # blindspot indicators are read from. Longitudinal control and radar are unconditional
+    # (see _get_params) and do not depend on it, on alpha_long, or on the module's wheel buttons.
     if 0x131a in fingerprint[1]:
       ret.flags |= RivianFlagsSP.LONGITUDINAL_HARNESS_UPGRADE.value
-      stock_cp.radarUnavailable = False
-      stock_cp.alphaLongitudinalAvailable = True
-
-    if alpha_long and stock_cp.alphaLongitudinalAvailable:
-      stock_cp.openpilotLongitudinalControl = True
-      stock_cp.safetyConfigs[0].safetyParam |= RivianSafetyFlags.LONG_CONTROL.value
 
     return ret

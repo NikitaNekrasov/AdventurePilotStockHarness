@@ -76,12 +76,12 @@ class TestBlockedEngagePress(unittest.TestCase):
     self.assertEqual(self._run([(D, 0), (D, 4), (D, 0)], engageable=True), [])
 
 
-class TestLongitudinalNeedsHarness(unittest.TestCase):
-  """A leftover AlphaLongitudinalEnabled must not turn on openpilot longitudinal without the longitudinal harness:
-  panda would drop the 0x162 cancel path while nothing on the truck accepts the 0x160 request."""
+class TestLongitudinalAlwaysOn(unittest.TestCase):
+  """Stock-harness longitudinal: openpilot always owns longitudinal control on Rivian. The longitudinal
+  upgrade module (0x131a) and AlphaLongitudinalEnabled are both irrelevant."""
 
   @staticmethod
-  def _get(fingerprint_bus1):
+  def _get(fingerprint_bus1, alpha_long=True):
     # the SP extension imports openpilot params and MADS helpers, which the Mac test venv does not have
     stubs = {name: types.ModuleType(name) for name in ("openpilot", "openpilot.common", "openpilot.common.params",
                                                        "openpilot.sunnypilot", "openpilot.sunnypilot.mads",
@@ -94,19 +94,26 @@ class TestLongitudinalNeedsHarness(unittest.TestCase):
     fingerprint = gen_empty_fingerprint()
     fingerprint[0] = {0x321: 7}
     fingerprint[1] = dict.fromkeys(fingerprint_bus1, 8)
-    CP = CarInterface.get_params(CAR.RIVIAN_R1, fingerprint, [], True, False, False)
-    CarInterface.get_params_sp(CP, CAR.RIVIAN_R1, fingerprint, [], True, False, False)
+    CP = CarInterface.get_params(CAR.RIVIAN_R1, fingerprint, [], alpha_long, False, False)
+    CarInterface.get_params_sp(CP, CAR.RIVIAN_R1, fingerprint, [], alpha_long, False, False)
     return CP
 
-  def test_no_harness_no_openpilot_long(self):
-    CP = self._get([0x1310])
-    self.assertFalse(CP.openpilotLongitudinalControl)
-    self.assertFalse(CP.safetyConfigs[0].safetyParam & RivianSafetyFlags.LONG_CONTROL)
+  def test_longitudinal_without_harness(self):
+    for alpha_long in (False, True):
+      CP = self._get([0x1310], alpha_long)
+      self.assertTrue(CP.openpilotLongitudinalControl)
+      self.assertTrue(CP.safetyConfigs[0].safetyParam & RivianSafetyFlags.LONG_CONTROL)
+      self.assertFalse(CP.alphaLongitudinalAvailable)
+      # radar tracks are native on bus 1: available on the stock harness too
+      self.assertFalse(CP.radarUnavailable)
 
-  def test_harness_allows_openpilot_long(self):
-    CP = self._get([0x1310, 0x131a])
-    self.assertTrue(CP.openpilotLongitudinalControl)
-    self.assertTrue(CP.safetyConfigs[0].safetyParam & RivianSafetyFlags.LONG_CONTROL)
+  def test_longitudinal_with_harness(self):
+    for alpha_long in (False, True):
+      CP = self._get([0x1310, 0x131a], alpha_long)
+      self.assertTrue(CP.openpilotLongitudinalControl)
+      self.assertTrue(CP.safetyConfigs[0].safetyParam & RivianSafetyFlags.LONG_CONTROL)
+      self.assertFalse(CP.alphaLongitudinalAvailable)
+      self.assertFalse(CP.radarUnavailable)
 
 
 class TestDeclinedEngagePress(unittest.TestCase):
@@ -207,7 +214,7 @@ class TestR1TWheelbase(unittest.TestCase):
 
 
 class TestRivianHarnessEligibility(unittest.TestCase):
-  def test_harness_only_bsm_and_longitudinal(self):
+  def test_harness_only_bsm_longitudinal_always_on(self):
     from opendbc.car.rivian.interface import CarInterface
     from opendbc.sunnypilot.car.interfaces import has_bsm
     from opendbc.sunnypilot.car.rivian.values import RivianFlagsSP
@@ -222,18 +229,19 @@ class TestRivianHarnessEligibility(unittest.TestCase):
             if harness:
               fingerprint[1][0x131a] = 8
             cp = CarInterface.get_params(CAR.RIVIAN_R1, fingerprint, [], alpha_long, False, False)
-            # No GEN1-only broadening before the harness-specific SP pass.
+            # Longitudinal is unconditional from the stock pass on; the harness only adds BSM.
             self.assertFalse(cp.alphaLongitudinalAvailable)
-            self.assertFalse(cp.openpilotLongitudinalControl)
+            self.assertTrue(cp.openpilotLongitudinalControl)
             sp = CarInterface.get_params_sp(cp, CAR.RIVIAN_R1, fingerprint, [], alpha_long, False, False)
-            self.assertEqual(cp.alphaLongitudinalAvailable, harness)
-            self.assertEqual(cp.openpilotLongitudinalControl, harness and alpha_long)
-            self.assertEqual(bool(cp.safetyConfigs[0].safetyParam & RivianSafetyFlags.LONG_CONTROL), harness and alpha_long)
+            self.assertFalse(cp.alphaLongitudinalAvailable)
+            self.assertTrue(cp.openpilotLongitudinalControl)
+            self.assertTrue(bool(cp.safetyConfigs[0].safetyParam & RivianSafetyFlags.LONG_CONTROL))
+            self.assertFalse(cp.radarUnavailable)
             self.assertEqual(bool(sp.flags & RivianFlagsSP.LONGITUDINAL_HARNESS_UPGRADE), harness)
             self.assertEqual(has_bsm(cp, sp), harness)
             self.assertFalse(has_bsm(cp, None))
 
-  def test_blindspot_decode_with_and_without_longitudinal(self):
+  def test_blindspot_decode_with_and_without_harness(self):
     from opendbc.car import Bus
     from opendbc.can import CANPacker
     from opendbc.car.rivian.interface import CarInterface
